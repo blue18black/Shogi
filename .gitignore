@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# 学習成果物・棋譜データ（大きいので管理しない）
+checkpoints/
+runs/
+data/
+*.pt
+
+# 対戦結果ログ
+results/
+
+# 外部エンジン（やねうら王など）
+tools/
