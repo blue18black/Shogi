@@ -19,7 +19,11 @@ pytest
 shogi_ai/
   board.py         Game（対局の進行と勝敗判定）・perft
   moves.py         指し手 ⇔ 方策番号（dlshogi 方式 27 方向 × 81 マス = 2187）
-scripts/           bench_engine.py（速度計測）
+  evaluate.py      αβ 用の評価関数（駒割り。差分計算）
+  search.py        αβ探索（1 手詰め判定・静止探索・反復深化）
+  players.py       共通インターフェース Player.select_move(game) -> 指し手
+  match.py         N 局対戦・勝率集計
+scripts/           arena.py, bench_engine.py（速度計測）
 tests/             pytest
 ```
 
@@ -40,10 +44,26 @@ print(g)               # 盤面の表示
 print(g.result())      # 続行中なら None、終局なら Result(winner, reason)
 ```
 
+## AI 同士の対戦
+
+```powershell
+python scripts/arena.py ab:3 ab:2 --games 100 --workers 8 --out results/arena.jsonl
+```
+
+序盤 4 手をランダムに作り、各序盤で先後を入れ替えて 2 局ずつ指す。プレイヤー指定は次のとおり。
+
+| 指定 | 内容 |
+|---|---|
+| `random` | ランダム |
+| `ab:3` | αβ探索 深さ 3（駒割り評価 + 1 手詰め判定 + 静止探索） |
+
+参考（40 局ずつ、この PC）: ab:1 は random に全勝、ab:2 は ab:1 に 97.5%、ab:3 は ab:2 に 97.5%、ab:4 は ab:3 に 87.5%。
+1 手あたりの思考時間は ab:3 で約 0.04 秒、ab:4 で約 0.4 秒。
+
 ## 進捗
 
 - [x] フェーズ1: 盤面エンジン（`python scripts/bench_engine.py` で速度計測）
-- [ ] フェーズ2: ランダム AI・αβ AI・arena
+- [x] フェーズ2: ランダム AI・αβ AI・arena
 - [ ] フェーズ3: floodgate の棋譜で教師あり学習
 - [ ] フェーズ4: 自己対局で強化学習
 - [ ] フェーズ5: やねうら王との対戦・USI エンジン化・詰み探索
