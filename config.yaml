@@ -1,0 +1,88 @@
+# 学習設定（scripts/train_sl.py, scripts/train.py）
+# コマンドラインから --set sl.epochs=1 や --set mcts.simulations=200 のように上書きできる。
+
+device: auto              # auto（CUDA があれば GPU）/ cuda / cpu
+seed: 0
+
+model:
+  blocks: 10              # ResNet のブロック数
+  channels: 192           # チャネル数
+  fc: 256                 # 価値ヘッドの全結合層の大きさ
+
+# ---- フェーズ3: 棋譜による教師あり学習
+sl:
+  run_name: sl10x192      # checkpoints/<run_name>, runs/<run_name> に保存
+  train: data/hcpe/train.hcpe
+  test: data/hcpe/test.hcpe
+  test_positions: 100000  # 検証に使う局面数
+  epochs: 3               # 学習データを何周分学習するか（バッチは乱数で選ぶので目安）
+  batch_size: 1024
+  lr: 0.1                 # 最大の学習率（warmup の後コサインで下げる）
+  warmup_steps: 1000
+  weight_decay: 1.0e-4
+  val_lambda: 0.5         # 価値の教師 = λ×勝敗 + (1-λ)×評価値の勝率
+  value_loss_weight: 1.0
+  amp: true               # GPU では bf16 混合精度
+  loader_workers: 4       # バッチを作るプロセス数
+  log_interval: 200
+  eval_interval: 5000     # このステップごとに検証・保存
+
+# ---- フェーズ4: 自己対局による強化学習（scripts/train.py）
+run_name: rl10x192        # checkpoints/<run_name>, runs/<run_name> に保存
+init_model: checkpoints/sl10x192/best.pt   # 教師あり学習のモデルから始める
+iterations: 200
+book: data/openings16.txt # 評価対局・自己対局の序盤（scripts/make_openings.py で作る）
+
+mcts:
+  simulations: 400        # 1 手あたりの探索回数（自己対局。前の手で読んだ分も含む）
+  c_puct: 1.5
+  fpu_reduction: 0.2      # 未訪問の子の Q = 親の平均 - これ
+  softmax_temperature: 1.0
+  dirichlet_alpha: 0.15   # 根に加えるノイズ（自己対局のみ。将棋は合法手が多いので小さめ）
+  dirichlet_eps: 0.25
+
+selfplay:
+  workers: 6              # 並列プロセス数
+  concurrent_games: 128   # 1 ワーカーが同時に進める局数（= 推論バッチの最大サイズ）
+  games_per_iteration: 768
+  book_plies: 16          # 定跡から 0〜この手数のどこかまで進めた局面から始める
+  temperature_moves: 30   # この手数までは訪問回数に比例して確率的に指す
+  temperature: 1.0
+  resign_winrate: 0.02    # 勝率がこれ未満なら投了（計算の節約）
+  resign_disable_frac: 0.1  # 投了しない局の割合（投了の判断が正しいか確かめる）
+  max_plies: 320
+
+train:
+  batch_size: 1024
+  lr_schedule:            # [学習ステップ, 学習率] の区分定数（教師あり学習の終わりより少し高めから）
+    - [0, 0.01]
+    - [20000, 0.003]
+    - [40000, 0.001]
+  momentum: 0.9
+  weight_decay: 1.0e-4
+  sample_reuse: 4         # 新しい局面 1 つを平均何回学習に使うか（学習ステップ数を決める）
+  buffer_size: 2000000    # リプレイバッファの局面数（古いものから捨てる）
+  min_buffer: 100000      # これだけ溜まるまで学習しない
+  val_lambda: 0.5         # 価値の教師 = λ×勝敗 + (1-λ)×探索の勝率
+  value_loss_weight: 1.0
+  sl_mix: 0.25            # バッチのうち floodgate の棋譜の局面の割合（忘れ防止）
+  sl_data: data/hcpe/train.hcpe
+  sl_val_lambda: 0.5
+  amp: true
+
+gating:                   # 新モデル vs 現最強モデル。勝率が threshold 以上なら採用
+  enabled: true
+  games: 64
+  simulations: 200
+  threshold: 0.55
+
+evaluation:               # 一定間隔で最強モデルを教師あり学習のモデルなどと対戦させて記録
+  interval: 5
+  games: 64
+  simulations: 400
+  opponents: ["az:checkpoints/sl10x192/best.pt"]
+
+paths:
+  checkpoint_dir: checkpoints
+  log_dir: runs
+  results: results/train_eval.jsonl

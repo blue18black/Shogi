@@ -12,6 +12,7 @@ pytest>=8.0
 # 何もしなければ CPU 版が入り、CPU で動作する。
 torch>=2.7
 tensorboard>=2.16
+py7zr>=1.0            # floodgate の棋譜アーカイブ（7z）のヘッダー読み取り
 
 # --- 仕上げ（フェーズ6）
 flask>=3.0            # ブラウザ対戦画面

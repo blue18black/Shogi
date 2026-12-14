@@ -23,7 +23,21 @@ shogi_ai/
   search.py        αβ探索（1 手詰め判定・静止探索・反復深化）
   players.py       共通インターフェース Player.select_move(game) -> 指し手
   match.py         N 局対戦・勝率集計
-scripts/           arena.py, bench_engine.py（速度計測）
+  kifu.py          CSA 棋譜 → 学習データ（hcpe）、7z アーカイブを展開せずに読む
+  az/
+    encode.py        NN の入力（dlshogi と同じ 119 プレーン）・価値の教師
+    network.py       ResNet（方策 2187 + 価値）と、バッチ推論 Evaluator（CUDA Graph）
+    dataset.py       hcpe からバッチを作る（DataLoader のワーカーで並列）
+    sl.py            教師あり学習のループ
+    mcts.py          PUCT MCTS（仮想損失で複数の葉をまとめて推論）
+    games.py         複数局を同時に進めてバッチ推論する対局ランナー
+    worker.py        ワーカープロセスのタスク（自己対局・対戦）
+    replay_buffer.py リプレイバッファ
+    trainer.py       強化学習のループ
+    player.py        学習済みモデルの Player
+config.yaml        学習設定
+scripts/           arena.py, evaluate.py, download_floodgate.py, make_dataset.py, make_openings.py,
+                   train_sl.py, train.py, bench_engine.py, bench_selfplay.py
 tests/             pytest
 ```
 
@@ -56,15 +70,70 @@ python scripts/arena.py ab:3 ab:2 --games 100 --workers 8 --out results/arena.js
 |---|---|
 | `random` | ランダム |
 | `ab:3` | αβ探索 深さ 3（駒割り評価 + 1 手詰め判定 + 静止探索） |
+| `az:checkpoints/sl10x192/best.pt@400` | 学習済みモデル + MCTS（1 手 400 シミュレーション。`@0` なら探索なしで方策の最善手） |
+
+`--book data/openings16.txt --opening-plies 0` を付けると、ランダムな序盤の代わりに floodgate の実戦の序盤 16 手から始める。
 
 参考（40 局ずつ、この PC）: ab:1 は random に全勝、ab:2 は ab:1 に 97.5%、ab:3 は ab:2 に 97.5%、ab:4 は ab:3 に 87.5%。
 1 手あたりの思考時間は ab:3 で約 0.04 秒、ab:4 で約 0.4 秒。
+
+## 棋譜による教師あり学習（フェーズ3）
+
+```powershell
+# 1. floodgate の年別アーカイブ（1 年 約 350MB）をダウンロード
+python scripts/download_floodgate.py 2023 2024 2025 2026
+# 2. 両者レーティング 3500 以上の対局を学習データに（2026 年 11〜12 月は検証用に分ける）
+python scripts/make_dataset.py data/floodgate/wdoor2024.7z data/floodgate/wdoor2025.7z data/floodgate/wdoor2026.7z `
+    --out data/hcpe/train_b.hcpe --test-prefix 2026/11 2026/12 --test-out data/hcpe/test.hcpe
+python scripts/make_dataset.py data/floodgate/wdoor2023.7z --out data/hcpe/train_a.hcpe
+cmd /c copy /b data\hcpe\train_a.hcpe + data\hcpe\train_b.hcpe data\hcpe\train.hcpe
+# 3. 学習（設定は config.yaml の sl:。Ctrl+C で中断し --resume で再開できる）
+python scripts/train_sl.py
+tensorboard --logdir runs
+```
+
+学習データは 2023〜2026 年の 2,155 万局面、検証データは 115 万局面。モデルは `checkpoints/sl10x192/best.pt`。
+価値の教師は「勝敗」と「棋譜に残る評価値から換算した勝率」を半々に混ぜる（dlshogi 方式）。
+
+結果（10 ブロック × 192ch、3 エポック 63,130 ステップ、RTX 5050 で 231 分）:
+
+| 検証データ | 値 |
+|---|---|
+| 指し手の一致率 | 52.0% |
+| 勝敗の正解率 | 73.5% |
+
+1 手 400 シミュレーションで ab:3・ab:4 にそれぞれ 100 戦全勝（全局詰みで勝ち、序盤は定跡から）。
+
+## 自己対局による強化学習（フェーズ4）
+
+```powershell
+python scripts/make_openings.py data/floodgate/wdoor2025.7z --plies 16 --out data/openings16.txt  # 序盤の定跡
+python scripts/bench_selfplay.py 4x128 6x128 8x128   # 自分の PC に合うワーカー数を調べる
+python scripts/train.py              # 新規に開始（設定は config.yaml。init_model の教師あり学習モデルから始める）
+python scripts/train.py --resume     # 続きから（Ctrl+C で中断してよい。終わったイテレーションまでは保存済み）
+```
+
+1 イテレーション = 自己対局 → 学習 → 新旧モデルの対戦（勝率 55% 以上なら採用）→ 5 回ごとに教師あり学習のモデルと対戦。
+最強モデルは `checkpoints/rl10x192/best.pt`。
+
+- 自己対局は定跡からランダムな手数（0〜16 手）進めた局面から始め、30 手目までは訪問回数に比例して確率的に指す
+- 勝率 2% 未満で投了（1 割の対局は投了せずに最後まで指し、投了の判断の誤り率を記録する）
+- 学習のバッチの 1/4 は floodgate の棋譜の局面（教師あり学習で覚えたことを忘れないため）
+- 価値の教師は「勝敗」と「探索した勝率」を半々に混ぜる
+
+## 強さの評価
+
+```powershell
+python scripts/evaluate.py checkpoints/rl10x192/best.pt --opponents az:checkpoints/sl10x192/best.pt ab:4 --sims 400
+```
+
+序盤は定跡から選び、先後を入れ替えて 2 局ずつ指す。結果は `results/evaluate.jsonl` に追記される。
 
 ## 進捗
 
 - [x] フェーズ1: 盤面エンジン（`python scripts/bench_engine.py` で速度計測）
 - [x] フェーズ2: ランダム AI・αβ AI・arena
-- [ ] フェーズ3: floodgate の棋譜で教師あり学習
+- [x] フェーズ3: floodgate の棋譜で教師あり学習
 - [ ] フェーズ4: 自己対局で強化学習
 - [ ] フェーズ5: やねうら王との対戦・USI エンジン化・詰み探索
 - [ ] フェーズ6: ブラウザ対戦画面

@@ -1,6 +1,6 @@
 """AI 同士の対局と、N 局の対戦（勝率・Elo 差の集計）。
 
-公平にするため、ランダムに作った序盤手順ごとに先後を入れ替えて 2 局ずつ指す。
+公平にするため、序盤手順（ランダム、または定跡ファイルから）ごとに先後を入れ替えて 2 局ずつ指す。
 （決定的な AI 同士だと毎回同じ棋譜になるのを防ぐ目的もある）
 """
 from __future__ import annotations
@@ -72,6 +72,34 @@ def random_openings(n: int, plies: int, seed: int) -> list[tuple[str, ...]]:
     while len(out) < n:
         out.append(out[len(out) % max(1, len(seen))] if out else ())
     return out
+
+
+def book_openings(path: str, n: int, seed: int, plies: int | None = None) -> list[tuple[str, ...]]:
+    """定跡ファイル（scripts/make_openings.py で作る。1 行 1 手順）から重複なく n 個選ぶ。
+
+    plies を指定すればその手数で切る（切った結果の重複も除く）。足りなければ重複を許す。
+    """
+    with open(path, encoding="utf-8") as f:
+        lines = [tuple(line.split()[:plies] if plies else line.split()) for line in f if line.strip()]
+    rng = random.Random(seed)
+    rng.shuffle(lines)
+    out, seen = [], set()
+    for seq in lines:
+        if seq not in seen:
+            seen.add(seq)
+            out.append(seq)
+            if len(out) >= n:
+                break
+    while len(out) < n:
+        out.append(out[len(out) % len(seen)])
+    return out
+
+
+def make_openings(n: int, opening_plies: int, seed: int, book: str | None = None) -> list[tuple[str, ...]]:
+    """book があれば定跡から、無ければランダムに序盤手順を n 個作る。"""
+    if book:
+        return book_openings(book, n, seed, opening_plies or None)
+    return random_openings(n, opening_plies, seed)
 
 
 # ---------------------------------------------------------------- 並列対戦
@@ -160,10 +188,14 @@ def run_match(
     seed: int = 0,
     max_plies: int = DEFAULT_MAX_PLIES,
     progress: bool = True,
+    book: str | None = None,
 ) -> MatchResult:
-    """A と B を n_games 局（偶数に切り上げ）対戦させる。workers>1 ならプロセス並列。"""
+    """A と B を n_games 局（偶数に切り上げ）対戦させる。workers>1 ならプロセス並列。
+
+    book（定跡ファイル）を渡せば、序盤はそこから選ぶ（opening_plies 手で切る）。
+    """
     pairs = (n_games + 1) // 2
-    openings = random_openings(pairs, opening_plies, seed)
+    openings = make_openings(pairs, opening_plies, seed, book)
     tasks = []
     for i, op in enumerate(openings):
         tasks.append((spec_a, spec_b, True, op, seed * 100003 + 2 * i, max_plies))
