@@ -1,6 +1,18 @@
 # Shogi
 
+<img src="web/images/app/192.png" width="96" alt="将棋 — 自作AIと対戦 のアイコン">
+
+https://blue18black.github.io/Shogi/
+
 将棋の強い AI を機械学習で作るプロジェクト。dlshogi 方式で、強いコンピュータ同士の棋譜（floodgate）で事前学習してから、AlphaZero 方式の自己対局で強化する。
+
+公開している対戦ページは [web/](web/) にある。
+
+## ダウンロードして遊ぶ
+
+[公開ページ](https://blue18black.github.io/Shogi/)を開き、ブラウザのメニューの「ホーム画面に追加」や「アプリをインストール」で、スマホやパソコンに入れられます。中身はブラウザ版と同じで、全画面で開きます。電波があるときに一度開いておくと、電波がないときも遊べます（強さ3〜5 は、電波があるときに一度その強さで対局しておくと、電波がないときも使えます）。
+
+ブラウザのまま遊ぶときも、スマホでは画面を押すと全画面になります（iPhone の Safari は対応していないことがあります。ホーム画面に追加してください）。
 
 ## セットアップ（Windows / PowerShell）
 
@@ -39,6 +51,7 @@ config.yaml        学習設定
 scripts/           arena.py, evaluate.py, download_floodgate.py, make_dataset.py, make_openings.py,
                    train_sl.py, train.py, bench_engine.py, bench_selfplay.py
 tests/             pytest
+web/               公開している対戦ページ（説明は web/README.md）
 ```
 
 ## 盤面と指し手
@@ -136,4 +149,4 @@ python scripts/evaluate.py checkpoints/rl10x192/best.pt --opponents az:checkpoin
 - [x] フェーズ3: floodgate の棋譜で教師あり学習
 - [ ] フェーズ4: 自己対局で強化学習
 - [ ] フェーズ5: やねうら王との対戦・USI エンジン化・詰み探索
-- [ ] フェーズ6: ブラウザ対戦画面
+- [x] フェーズ6: ブラウザ対戦画面（強化学習で強くなったら、モデルを書き出し直して更新する）

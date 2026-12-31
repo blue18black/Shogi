@@ -1,0 +1,38 @@
+{
+  "id": "/Shogi/",
+  "name": "将棋 — 自作AIと対戦",
+  "short_name": "将棋",
+  "description": "自己対局で学習させたAIと、3Dの盤で対戦できる将棋。強さは5段階。ブラウザですぐ遊べます。",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": [
+    "fullscreen",
+    "standalone"
+  ],
+  "orientation": "any",
+  "background_color": "#2b2420",
+  "theme_color": "#2b2420",
+  "categories": [
+    "games"
+  ],
+  "icons": [
+    {
+      "src": "images/app/192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "images/app/512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "images/app/round.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
