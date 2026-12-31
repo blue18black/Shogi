@@ -62,19 +62,22 @@ function pieceGeometry(t) {
     if (y > 0.001) p.setY(i, y * (0.62 + 0.38 * clamp((z + h / 2) / h, 0, 1))); // 手前（底辺）が厚く、先が薄い
   }
   g.computeVertexNormals();
-  g.translate(0, 0.018, 0);
+  g.translate(0, 0.018, -0.067 * h); // 五角形の重心（形の中心より底辺寄り）をマスの中心に合わせる
   return { g, w, h };
 }
 /** 駒の表の文字（駒の形の大きさに合わせて、上の面に貼る） */
 function faceTexture(t, w, h, king) {
-  const W = 256, H = Math.round((256 * h) / w);
+  const W = 512, H = Math.round((512 * h) / w);
   const tex = canvasTexture(W, H, (x) => {
     x.fillStyle = '#ecca8c'; x.fillRect(0, 0, W, H);
-    grain(x, W, H, 10, '#b88a4a', '#f6dfaa', 0.25);
-    x.fillStyle = t > OU ? '#b8261a' : '#1b120c';
-    x.font = `700 ${Math.round(W * 0.6)}px ${MINCHO}`;
+    grain(x, W, H, 10, '#b88a4a', '#f6dfaa', 0.2);
+    // 光が当たっても薄く見えないよう、濃い色で太く書く（縁取りで線を太らせる）
+    x.fillStyle = x.strokeStyle = t > OU ? '#a8140a' : '#000';
+    x.lineWidth = W * 0.022; x.lineJoin = 'round';
+    x.font = `900 ${Math.round(W * 0.62)}px ${MINCHO}`;
     x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText(king ?? KANJI[t], W / 2, H * 0.58);
+    x.strokeText(king ?? KANJI[t], W / 2, H * 0.57);
+    x.fillText(king ?? KANJI[t], W / 2, H * 0.57);
   });
   // ExtrudeGeometry の表の面の UV は形の座標そのまま（-w/2..w/2, -h/2..h/2）なので、0..1 に合わせる
   tex.repeat.set(1 / w, 1 / h); tex.offset.set(0.5, 0.5); tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -191,7 +194,7 @@ export function create(frame, cb) {
   const SHAPE = {}, FACE = {};
   const woodSide = new THREE.MeshStandardMaterial({ color: 0xe2bd7f, roughness: 0.45 });
   const shapeOf = (t) => (SHAPE[t] ??= pieceGeometry(t));
-  const faceOf = (t, king) => (FACE[king ?? t] ??= new THREE.MeshStandardMaterial({ map: faceTexture(t, shapeOf(t).w, shapeOf(t).h, king), roughness: 0.42 }));
+  const faceOf = (t, king) => (FACE[king ?? t] ??= new THREE.MeshStandardMaterial({ map: faceTexture(t, shapeOf(t).w, shapeOf(t).h, king), roughness: 0.7, envMapIntensity: 0.6 })); // てかりで文字が白っぽくならないよう、つやを抑える
   function man(p, x, z) {
     const t = typeOf(p), king = t === OU && colorOf(p) !== BLACK ? '王' : null;
     const o = mesh(shapeOf(t).g, [faceOf(t, king), woodSide], x, 0, z); // 表と裏の面 / 側面
