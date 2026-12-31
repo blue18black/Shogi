@@ -4,7 +4,7 @@
   random        ランダム
   ab:3          αβ探索 深さ 3（alphabeta:3 も可）
   az:<モデルのパス>@400   学習済みモデル + MCTS（400 シミュレーション、@0 なら探索なしで方策の最善手）
-（フェーズ5でやねうら王などの USI エンジンを追加する）
+  usi:<実行ファイル>@nodes=100000,Threads=1   外部の USI エンジン（やねうら王など。usi_player.py）
 """
 from __future__ import annotations
 
@@ -86,6 +86,15 @@ def _make_az(arg: str) -> Player:
 
 
 register_player("az", _make_az)
+
+
+def _make_usi(arg: str) -> Player:
+    from .usi_player import from_spec
+
+    return from_spec(arg)
+
+
+register_player("usi", _make_usi)
 
 
 def make_player(spec: str) -> Player:

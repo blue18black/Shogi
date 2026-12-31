@@ -36,6 +36,9 @@ shogi_ai/
   players.py       共通インターフェース Player.select_move(game) -> 指し手
   match.py         N 局対戦・勝率集計
   kifu.py          CSA 棋譜 → 学習データ（hcpe）、7z アーカイブを展開せずに読む
+  mate.py          詰み探索（cshogi の df-pn）
+  usi_engine.py    USI エンジン（将棋アプリや他のソフトとの対局用）
+  usi_player.py    外部の USI エンジン（やねうら王など）を Player として使う
   az/
     encode.py        NN の入力（dlshogi と同じ 119 プレーン）・価値の教師
     network.py       ResNet（方策 2187 + 価値）と、バッチ推論 Evaluator（CUDA Graph）
@@ -49,7 +52,9 @@ shogi_ai/
     player.py        学習済みモデルの Player
 config.yaml        学習設定
 scripts/           arena.py, evaluate.py, download_floodgate.py, make_dataset.py, make_openings.py,
-                   train_sl.py, train.py, bench_engine.py, bench_selfplay.py
+                   train_sl.py, train.py, bench_engine.py, bench_selfplay.py, usi.py
+usi_engine.bat     将棋アプリに登録する USI エンジン
+engines/           やねうら王など外部のエンジン（Git には入れない）
 tests/             pytest
 web/               公開している対戦ページ（説明は web/README.md）
 ```
@@ -124,6 +129,7 @@ python scripts/make_openings.py data/floodgate/wdoor2025.7z --plies 16 --out dat
 python scripts/bench_selfplay.py 4x128 6x128 8x128   # 自分の PC に合うワーカー数を調べる
 python scripts/train.py              # 新規に開始（設定は config.yaml。init_model の教師あり学習モデルから始める）
 python scripts/train.py --resume     # 続きから（Ctrl+C で中断してよい。終わったイテレーションまでは保存済み）
+.venv\Scripts\pythonw.exe scripts/train_background.py --resume   # ウィンドウなしで裏で動かす（ログは results/train.log）
 ```
 
 1 イテレーション = 自己対局 → 学習 → 新旧モデルの対戦（勝率 55% 以上なら採用）→ 5 回ごとに教師あり学習のモデルと対戦。
@@ -141,6 +147,54 @@ python scripts/evaluate.py checkpoints/rl10x192/best.pt --opponents az:checkpoin
 ```
 
 序盤は定跡から選び、先後を入れ替えて 2 局ずつ指す。結果は `results/evaluate.jsonl` に追記される。
+
+## USI エンジン・詰み探索・他のソフトとの対戦（フェーズ5）
+
+### 将棋アプリから使う
+
+リポジトリの直下の `usi_engine.bat` を、将棋所や ShogiHome に「エンジン」として登録すると、学習済みのモデル（`checkpoints/rl10x192/best.pt`）と対局・検討できる。
+
+1 手ごとに次の順で考える。
+
+1. 入玉宣言できるなら宣言する
+2. df-pn で詰みを探す（cshogi の C++ 実装。考える時間の 1 割に収まる局面数まで）。詰むならその手を指す
+3. 持ち時間から考える時間を決め、MCTS で読む。読みの木は次の手でも使い回す。MCTS の葉でも 5 手までの詰みを調べる
+
+将棋アプリの「詰み探索」（`go mate`）にも対応している。
+
+| エンジン設定 | 既定値 | 内容 |
+|---|---|---|
+| ModelPath | checkpoints/rl10x192/best.pt | 使うモデル |
+| Device | auto | auto / cuda / cpu |
+| BatchSize | 16 | 1 回にまとめて推論する局面数 |
+| NetworkDelay | 300 | 通信の遅れに備えて、持ち時間から引いておく時間 [ms] |
+| MateNodes | 200000 | 探索の前の詰み探索で調べる局面数の上限（0 なら探さない） |
+| LeafMatePly | 5 | MCTS の葉で調べる詰みの手数（1, 3, 5, 7） |
+| ResignRate | 1 | 勝率がこの % 未満なら投了（0 なら投了しない） |
+| MaxPlies | 320 | この手数で引き分けとして読む |
+
+```powershell
+python scripts/usi.py    # 直接起動して USI の命令を打ち込んで試すこともできる
+```
+
+### やねうら王と対戦させる
+
+やねうら王などの外部の USI エンジンは、プレイヤー指定 `usi:<実行ファイル>@<設定>` で対戦に使える。
+設定は「,」区切りで、`nodes` / `byoyomi` / `movetime` が 1 手の考え方、それ以外は USI の setoption で送る。
+
+```powershell
+# 自分のエンジン（usi_engine.bat）とつようら王11mini を、1 手 1 秒で対戦させる
+python scripts/arena.py "usi:usi_engine.bat@byoyomi=1000" `
+    "usi:engines/yaneuraou/tuyou11mini/YaneuraOu_SFNN_ka2_4096_8_64_progress8-V990DEV_AVX2.exe@byoyomi=1000,FV_SCALE=24,Threads=4,USI_Hash=256,USI_OwnBook=false" `
+    --games 20 --book data/openings16.txt --opening-plies 0
+```
+
+やねうら王と評価関数は `engines/yaneuraou/` に置く（Git には入れない）。相手には、やねうら王プロジェクトが無料で公開している評価関数「つようら王11mini」（水匠5 より R150 ほど強いとされる）を使う。
+
+- 配布ページ: [やねうら王の FANBOX](https://yaneurao.fanbox.cc/posts/12761272)
+- 評価関数（MIT License）: `TuyouraOu11mini-SFNN_ka2_4096_8_64_progress8-*.7z` の中身 5 つを `engines/yaneuraou/tuyou11mini/eval/` に置く
+- やねうら王本体（GPLv3）: 同じページの `YaneuraOuV990-win64-forTuyo11.7z` から、`SFNN_ka2_4096_8_64_progress8` の CPU に合う実行ファイル（AVX2 など）を `engines/yaneuraou/tuyou11mini/` に置く
+- エンジン設定は `FV_SCALE=24`（評価関数の作者の推奨値）。定跡ファイルは無いので `USI_OwnBook=false`
 
 ## 進捗
 

@@ -65,8 +65,11 @@ class Node:
         self.terminal = None  # 局面だけで決まる終端なら手番視点の値
         self.value = 0.0  # 展開時の NN の評価（手番視点 -1..1）。未訪問の子の Q の基準にする
 
-    def prepare(self, board: cshogi.Board) -> None:
-        """合法手を求め、終端かどうかを判定する（展開前に 1 回だけ）。"""
+    def prepare(self, board: cshogi.Board, mate_ply: int = 1) -> None:
+        """合法手を求め、終端かどうかを判定する（展開前に 1 回だけ）。
+
+        mate_ply 手以内の詰みがあれば勝ちの終端にする（1 なら 1 手詰めだけ。3, 5, 7 も指定できる）。
+        """
         if self.moves is not None or self.terminal is not None:
             return
         moves, labels = legal_moves_and_labels(board)
@@ -74,8 +77,8 @@ class Node:
             self.terminal = -1.0  # 詰み（打ち歩詰めしか無い場合も含む）
         elif board.is_nyugyoku():
             self.terminal = 1.0  # 入玉宣言できる
-        elif not board.is_check() and board.mate_move_in_1ply():
-            self.terminal = 1.0  # 1 手詰めがある
+        elif not board.is_check() and (board.mate_move(mate_ply) if mate_ply >= 3 else board.mate_move_in_1ply()):
+            self.terminal = 1.0  # 詰みがある
         else:
             self.moves, self.labels = moves, labels
 
@@ -84,14 +87,16 @@ class MCTS:
     """1 局面を根とする探索木。advance() で根を子に移して木を再利用する。
 
     board は履歴（千日手の判定用）ごと複製して持つ。ply は根の局面の手数（最大手数の判定用）。
+    leaf_mate_ply は葉で調べる詰みの手数（1 = 1 手詰めだけ。対局用のエンジンでは 3〜7 にすると終盤に強くなる）。
     """
 
     def __init__(self, board: cshogi.Board, ply: int = 0, max_plies: int = DEFAULT_MAX_PLIES,
                  c_puct=1.5, fpu_reduction=0.2, softmax_temperature=1.0,
-                 add_noise=False, dirichlet_alpha=0.15, dirichlet_eps=0.25, rng=None):
+                 add_noise=False, dirichlet_alpha=0.15, dirichlet_eps=0.25, rng=None, leaf_mate_ply=1):
         self.board = board.copy()
         self.ply = ply
         self.max_plies = max_plies
+        self.leaf_mate_ply = leaf_mate_ply
         self.c_puct = c_puct
         self.fpu_reduction = fpu_reduction
         self.softmax_temperature = softmax_temperature
@@ -100,7 +105,7 @@ class MCTS:
         self.dirichlet_eps = dirichlet_eps
         self.rng = rng if rng is not None else np.random.default_rng()
         self.root = Node()
-        self.root.prepare(self.board)
+        self.root.prepare(self.board, leaf_mate_ply)
         self.pending = 0  # 推論待ちの葉の数
 
     # ---- 根の操作
@@ -115,7 +120,7 @@ class MCTS:
         self.board.push(move)
         self.ply += 1
         self.root = child if child is not None else Node()
-        self.root.prepare(self.board)
+        self.root.prepare(self.board, self.leaf_mate_ply)
         if self.add_noise and self.root.prior is not None:
             self._apply_noise(self.root)
 
@@ -159,7 +164,7 @@ class MCTS:
             if self.ply + len(path) >= self.max_plies:
                 value = 0.0
                 break
-            node.prepare(b)
+            node.prepare(b, self.leaf_mate_ply)
         if value is None:
             encode(b, planes)
         for _ in path:
@@ -246,17 +251,28 @@ def search(evaluator, board: cshogi.Board, simulations: int, batch: int = 8, ply
         return tree
     planes = np.zeros((batch, N_PLANES, 9, 9), dtype=np.float32)
     while tree.root.visits < simulations:
-        leaves = []
-        for _ in range(min(batch, simulations - tree.root.visits)):
-            leaf = tree.select_leaf(planes[len(leaves)], encode_board)
-            if leaf is None:  # 終端（バックアップ済み）
-                continue
-            collided = any(leaf is lf for lf, _ in leaves)
-            leaves.append((leaf, tree.take_path()))
-            if collided:  # 同じ葉をもう一度選んだ（未展開の根など）。ここでバッチを締め切る
-                break
-        if leaves:
-            logits, values = evaluator.evaluate(planes[:len(leaves)])
-            for (leaf, path), lg, v in zip(leaves, logits, values):
-                tree.expand_backup(leaf, path, lg, v)
+        simulate_batch(tree, evaluator, planes, min(batch, simulations - tree.root.visits))
     return tree
+
+
+def simulate_batch(tree: MCTS, evaluator, planes: np.ndarray, n: int) -> int:
+    """最大 n 回のシミュレーションを、葉をまとめて 1 回の推論で行う。推論した葉の数を返す。
+
+    planes は [n 以上, 119, 9, 9] の作業用の配列。
+    """
+    from .encode import encode_board
+
+    leaves = []
+    for _ in range(n):
+        leaf = tree.select_leaf(planes[len(leaves)], encode_board)
+        if leaf is None:  # 終端（バックアップ済み）
+            continue
+        collided = any(leaf is lf for lf, _ in leaves)
+        leaves.append((leaf, tree.take_path()))
+        if collided:  # 同じ葉をもう一度選んだ（未展開の根など）。ここでバッチを締め切る
+            break
+    if leaves:
+        logits, values = evaluator.evaluate(planes[:len(leaves)])
+        for (leaf, path), lg, v in zip(leaves, logits, values):
+            tree.expand_backup(leaf, path, lg, v)
+    return len(leaves)
