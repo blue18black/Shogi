@@ -39,6 +39,7 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--concurrent", type=int, default=64, help="1 ワーカーが同時に進める局数")
     ap.add_argument("--seed", type=int, default=12345)
+    ap.add_argument("--gpu-duty", type=float, help="GPU を使う時間の割合の目安（省略時は config の gpu_duty）")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.yaml"))
     ap.add_argument("--out", default=os.path.join(ROOT, "results", "evaluate.jsonl"), help="結果を追記するファイル")
     args = ap.parse_args()
@@ -50,7 +51,8 @@ def main():
     cfg = load_config(args.config)
     print(f"{args.model}  {args.sims}シミュレーション/手  序盤: {book or 'ランダム'}", flush=True)
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn"),
-                             initializer=init_worker, initargs=(cfg.device,)) as pool:
+                             initializer=init_worker,
+                             initargs=(cfg.device, 1, args.gpu_duty or getattr(cfg, "gpu_duty", 1.0))) as pool:
         for opp in args.opponents:
             t = time.perf_counter()
             r = run_model_match(pool, args.workers, args.model, opp, args.games, args.sims, plies,

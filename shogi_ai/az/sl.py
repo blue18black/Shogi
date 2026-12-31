@@ -33,6 +33,15 @@ def keep_awake(on: bool) -> None:
         ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
 
 
+def low_priority() -> None:
+    """このプロセスの優先度を「通常以下」にする（子プロセスにも引き継がれる）。PC の操作を学習より優先させる。"""
+    if os.name == "nt":
+        import ctypes
+
+        BELOW_NORMAL_PRIORITY_CLASS = 0x4000
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
+
+
 def lr_at(step: int, total: int, peak: float, warmup: int, final_ratio: float = 0.01) -> float:
     if step < warmup:
         return peak * (step + 1) / warmup

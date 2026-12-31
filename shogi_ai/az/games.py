@@ -47,6 +47,7 @@ class GameResult:
     samples: list = field(default_factory=list)
     resign_disabled: bool = False  # 投了なしで最後まで指した局か（誤投了率の確認用）
     resign_wrong: bool = False  # 投了できる局面に一度でもなった側が、実際には負けなかったか
+    min_winrate: tuple = (1.0, 1.0)  # 先手・後手それぞれの探索後の勝率の最小値（投了の閾値の調整用）
 
 
 class _Game:
@@ -59,6 +60,7 @@ class _Game:
         self.rng = rng
         self.allow_resign = allow_resign
         self.would_resign: set[int] = set()  # 投了なしの局で、投了の条件を満たした側
+        self.min_winrate = [1.0, 1.0]  # 手番の色ごとの探索後の勝率の最小値
         self.trees: dict[int, MCTS] = {}  # id(agent) -> 木（自己対局なら両者で 1 本を共有）
         self.samples = []
         self.goal = None  # 今の手番の探索を打ち切る根の訪問回数
@@ -140,6 +142,7 @@ def run_games(make_game, n_games: int, evaluators: dict, concurrent: int = 64, s
                     if agent.record:
                         g.record(tree)
                     winrate = (tree.root_value() + 1) / 2
+                    g.min_winrate[b.turn] = min(g.min_winrate[b.turn], winrate)
                     if agent.resign_winrate and winrate < agent.resign_winrate:
                         if g.allow_resign:
                             g.game.resign()
@@ -156,8 +159,9 @@ def run_games(make_game, n_games: int, evaluators: dict, concurrent: int = 64, s
                 break
             if finished:
                 r = g.game.result()
-                wrong = any(r.winner != side for side in g.would_resign)
-                gr = GameResult(g.tag, r.winner, r.reason, g.game.ply, g.samples, not g.allow_resign, wrong)
+                wrong = any(r.winner != 1 - side for side in g.would_resign)  # 投了したかった側が負けなかった
+                gr = GameResult(g.tag, r.winner, r.reason, g.game.ply, g.samples, not g.allow_resign, wrong,
+                                tuple(g.min_winrate))
                 results.append(gr)
                 if on_finish:
                     on_finish(gr)

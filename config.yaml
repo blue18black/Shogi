@@ -3,6 +3,7 @@
 
 device: auto              # auto（CUDA があれば GPU）/ cuda / cpu
 seed: 0
+gpu_duty: 1.0             # GPU を使う時間の割合の目安（1.0 = 全力。ワーカーが少ないときだけ効く。--light で 0.6）
 
 model:
   blocks: 10              # ResNet のブロック数
@@ -30,7 +31,7 @@ sl:
 # ---- フェーズ4: 自己対局による強化学習（scripts/train.py）
 run_name: rl10x192        # checkpoints/<run_name>, runs/<run_name> に保存
 init_model: checkpoints/sl10x192/best.pt   # 教師あり学習のモデルから始める
-iterations: 200
+iterations: 100
 book: data/openings16.txt # 評価対局・自己対局の序盤（scripts/make_openings.py で作る）
 
 mcts:
@@ -43,12 +44,14 @@ mcts:
 
 selfplay:
   workers: 6              # 並列プロセス数
-  concurrent_games: 128   # 1 ワーカーが同時に進める局数（= 推論バッチの最大サイズ）
-  games_per_iteration: 768
+  concurrent_games: 256   # 1 ワーカーが同時に進める局数（= 推論バッチの最大サイズ）
+  games_per_iteration: 1536
   book_plies: 16          # 定跡から 0〜この手数のどこかまで進めた局面から始める
   temperature_moves: 30   # この手数までは訪問回数に比例して確率的に指す
   temperature: 1.0
-  resign_winrate: 0.02    # 勝率がこれ未満なら投了（計算の節約）
+  resign_winrate: 0.02    # 勝率がこれ未満なら投了（計算の節約）。resign_auto なら、これを上限に自動で下げる
+  resign_auto: true       # 投了しない局の結果から、誤投了率が目標以下になるよう閾値を調整する
+  resign_false_target: 0.05  # 誤投了率の目標
   resign_disable_frac: 0.1  # 投了しない局の割合（投了の判断が正しいか確かめる）
   max_plies: 320
 
@@ -56,7 +59,7 @@ train:
   batch_size: 1024
   lr_schedule:            # [学習ステップ, 学習率] の区分定数（教師あり学習の終わりより少し高めから）
     - [0, 0.01]
-    - [20000, 0.003]
+    - [18000, 0.002]      # 12/30: イテレーション14以降 新旧対戦で負け続けたので 0.003→0.002 に下げ、早めた
     - [40000, 0.001]
   momentum: 0.9
   weight_decay: 1.0e-4
@@ -72,7 +75,7 @@ train:
 
 gating:                   # 新モデル vs 現最強モデル。勝率が threshold 以上なら採用
   enabled: true
-  games: 64
+  games: 128              # 64 局では運で採用されることがあったので増やした
   simulations: 200
   threshold: 0.55
 

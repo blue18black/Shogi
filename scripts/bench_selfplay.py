@@ -2,6 +2,7 @@
 
 例: python scripts/bench_selfplay.py 4x64 6x128 8x128      # <ワーカー数>x<同時対局数>
     python scripts/bench_selfplay.py 6x128 --model checkpoints/sl10x192/best.pt --games 2
+    python scripts/bench_selfplay.py 4x128 6x128 8x128 --model checkpoints/sl10x192/best.pt --sims 32  # 速度の比較だけ
 """
 import argparse
 import multiprocessing as mp
@@ -26,9 +27,11 @@ def main():
     ap.add_argument("specs", nargs="*")
     ap.add_argument("--model", help="使うモデル（省略時はランダムな重みの同じ大きさのモデル）")
     ap.add_argument("--games", type=float, default=1.0, help="同時対局数の何倍の局数を指すか")
+    ap.add_argument("--sims", type=int, help="1 手のシミュレーション数（省略時は config の値。評価/s の比較だけなら少なくてよい）")
     args = ap.parse_args()
     cfg = load_config(os.path.join(ROOT, "config.yaml"))
     sp = to_dict(cfg.selfplay)
+    mcts = dict(to_dict(cfg.mcts), **({"simulations": args.sims} if args.sims else {}))
     with tempfile.TemporaryDirectory() as d:
         path = args.model
         if not path:
@@ -43,7 +46,7 @@ def main():
                 list(pool.map(selfplay_task, [(path, warm, dict(s, concurrent_games=4), 4, i) for i in range(w)]))
                 t = time.perf_counter()
                 n = max(1, int(c * args.games))
-                fs = [pool.submit(selfplay_task, (path, to_dict(cfg.mcts), s, n, 100 + i)) for i in range(w)]
+                fs = [pool.submit(selfplay_task, (path, mcts, s, n, 100 + i)) for i in range(w)]
                 st = [f.result()[5] for f in fs]
                 dt = time.perf_counter() - t
                 try:

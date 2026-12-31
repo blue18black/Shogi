@@ -16,11 +16,16 @@ _device = None
 _evaluators: "OrderedDict[str, object]" = OrderedDict()
 _classic_players: dict = {}
 _books: dict[str, list] = {}
+_gpu_duty = 1.0  # GPU を使う時間の割合の目安（1 未満なら推論のあとに休む）
 
 
-def init_worker(device: str, cpu_threads: int = 1) -> None:
+# 誤投了率を数える投了の閾値の候補（勝率）
+RESIGN_THRESHOLDS = (0.002, 0.005, 0.01, 0.02, 0.03, 0.05)
+
+
+def init_worker(device: str, cpu_threads: int = 1, gpu_duty: float = 1.0) -> None:
     """Pool の initializer: デバイス設定と CPU スレッド数の制限（過剰並列を防ぐ）。"""
-    global _device
+    global _device, _gpu_duty
     import signal
 
     import torch
@@ -31,6 +36,23 @@ def init_worker(device: str, cpu_threads: int = 1) -> None:
     from .network import resolve_device
 
     _device = resolve_device(device)
+    _gpu_duty = gpu_duty
+
+
+def throttle(ev, duty: float):
+    """推論にかかった時間に比例して休み、GPU の負荷（と発熱）を duty 程度に抑える。"""
+    if duty >= 1.0:
+        return ev
+    f = ev.evaluate
+
+    def evaluate(planes):
+        t = time.perf_counter()
+        out = f(planes)
+        time.sleep((time.perf_counter() - t) * (1.0 / duty - 1.0))
+        return out
+
+    ev.evaluate = evaluate
+    return ev
 
 
 def get_evaluator(path: str):
@@ -40,7 +62,7 @@ def get_evaluator(path: str):
     if path in _evaluators:
         _evaluators.move_to_end(path)
         return _evaluators[path]
-    ev = Evaluator(load_model(path, _device), _device)
+    ev = throttle(Evaluator(load_model(path, _device), _device), _gpu_duty)
     _evaluators[path] = ev
     while len(_evaluators) > 3:
         _evaluators.popitem(last=False)
@@ -101,6 +123,10 @@ def selfplay_task(args):
         "resigns": sum(r.reason == "resign" for r in results),
         "no_resign_games": len(no_resign),
         "resign_wrong": sum(r.resign_wrong for r in no_resign),
+        # 投了なしの局で、閾値ごとに「投了の条件を満たした側の数」と「そのうち負けなかった数」
+        "resign_hits": [sum(r.min_winrate[s] < t for r in no_resign for s in (0, 1)) for t in RESIGN_THRESHOLDS],
+        "resign_misses": [sum(r.min_winrate[s] < t and r.winner != 1 - s for r in no_resign for s in (0, 1))
+                          for t in RESIGN_THRESHOLDS],
         "evals": ev.n_evals - n0,
         "seconds": time.perf_counter() - t,
         "pid": os.getpid(),

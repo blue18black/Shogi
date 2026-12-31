@@ -30,7 +30,7 @@ from .dataset import make_batch, open_hcpe
 from .network import ShogiNet, load_model, resolve_device, save_model
 from .replay_buffer import ReplayBuffer
 from .sl import keep_awake
-from .worker import init_worker, run_model_match, selfplay_task
+from .worker import RESIGN_THRESHOLDS, init_worker, run_model_match, selfplay_task
 
 
 def lr_at(schedule, step: int) -> float:
@@ -98,7 +98,8 @@ class Trainer:
         path = os.path.join(self.dir, "state.pt")
         torch.save({"arch": self.model.arch, "model": self.model.state_dict(), "opt": self.opt.state_dict(),
                     "iteration": self.iteration, "step": self.step,
-                    "best": os.path.basename(self.best_path)}, path + ".tmp")
+                    "best": os.path.basename(self.best_path),
+                    "resign_winrate": self.sp_cfg["resign_winrate"]}, path + ".tmp")
         os.replace(path + ".tmp", path)
 
     def _load_state(self, path: str) -> None:
@@ -109,8 +110,28 @@ class Trainer:
         self.opt.load_state_dict(st["opt"])
         self.iteration, self.step = st["iteration"], st["step"]
         self.best_path = os.path.join(self.dir, st["best"])
+        if getattr(self.cfg.selfplay, "resign_auto", False) and "resign_winrate" in st:
+            self.sp_cfg["resign_winrate"] = st["resign_winrate"]
         self.buffer.load(os.path.join(self.dir, "buffer.npz"))
         print(f"再開: iteration={self.iteration} step={self.step} buffer={len(self.buffer):,} best={st['best']}")
+
+    def _adjust_resign(self, hits: list, misses: list) -> str:
+        """投了なしの局の結果から、誤投了率が目標以下になる最大の閾値に投了の勝率を合わせる。"""
+        sp = self.cfg.selfplay
+        if not getattr(sp, "resign_auto", False):
+            return ""
+        target, min_hits = getattr(sp, "resign_false_target", 0.05), getattr(sp, "resign_min_samples", 20)
+        ok = [t for t, h, m in zip(RESIGN_THRESHOLDS, hits, misses)
+              if t <= sp.resign_winrate and h >= min_hits and m / h <= target]
+        if ok:
+            new = max(ok)
+        elif hits[0] >= min_hits:
+            new = 0.0  # 最小の閾値でも誤投了が多いので投了しない
+        else:
+            return ""  # 判断できるだけの局がないので据え置き
+        old = self.sp_cfg["resign_winrate"]
+        self.sp_cfg["resign_winrate"] = new
+        return "" if new == old else f" → 投了を{new * 100:g}%に変更"
 
     # ---------------------------------------------------------------- 各工程
     def _selfplay(self, pool, it: int) -> dict:
@@ -121,12 +142,16 @@ class Trainer:
                 for w in range(sp.workers)]
         tot = {k: 0 for k in ("games", "plies", "black_wins", "white_wins", "draws", "resigns", "no_resign_games",
                               "resign_wrong", "evals", "positions")}
+        tot["resign_hits"] = [0] * len(RESIGN_THRESHOLDS)
+        tot["resign_misses"] = [0] * len(RESIGN_THRESHOLDS)
         for f in futs:  # 完了順でなく投入順に受け取り、再現性を保つ
             hcp, labels, probs, z, q, st = f.result()
             self.buffer.add(hcp, labels, probs, z, q)
             tot["positions"] += len(hcp)
             for k in st:
-                if k in tot:
+                if k in ("resign_hits", "resign_misses"):
+                    tot[k] = [a + b for a, b in zip(tot[k], st[k])]
+                elif k in tot:
                     tot[k] += st[k]
         tot["seconds"] = time.perf_counter() - t
         return tot
@@ -153,6 +178,7 @@ class Trainer:
         self.model.train()
         amp = c.amp and self.device.type == "cuda"
         losses = []
+        t_step = time.perf_counter()
         for _ in range(n_steps):
             lr = lr_at(c.lr_schedule, self.step)
             for g in self.opt.param_groups:
@@ -168,6 +194,11 @@ class Trainer:
             loss.backward()
             self.opt.step()
             self.step += 1
+            if getattr(self.cfg, "gpu_duty", 1.0) < 1.0:  # GPU を休ませる（1 ステップの時間に比例）
+                torch.cuda.synchronize(self.device) if self.device.type == "cuda" else None
+                dt = time.perf_counter() - t_step
+                time.sleep(dt * (1.0 / self.cfg.gpu_duty - 1.0))
+            t_step = time.perf_counter()
             losses.append(torch.stack([lp.detach(), lv.detach()]))
         self.model.eval()
         lp, lv = torch.stack(losses).mean(0).tolist()
@@ -192,7 +223,7 @@ class Trainer:
         print(f"device={self.device}  workers={cfg.selfplay.workers}  保存先={self.dir}", flush=True)
         # 異常終了したワーカーがあれば例外になる ProcessPoolExecutor を使う（mp.Pool だと無限に待ってしまう）
         pool = ProcessPoolExecutor(cfg.selfplay.workers, mp_context=mp.get_context("spawn"),
-                                   initializer=init_worker, initargs=(cfg.device,))
+                                   initializer=init_worker, initargs=(cfg.device, 1, getattr(cfg, "gpu_duty", 1.0)))
         keep_awake(True)
         try:
             while self.iteration < cfg.iterations:
@@ -219,13 +250,18 @@ class Trainer:
         tb.add_scalar("selfplay/black_score_rate", (sp["black_wins"] + sp["draws"] / 2) / g, it)
         tb.add_scalar("selfplay/draw_rate", sp["draws"] / g, it)
         tb.add_scalar("selfplay/resign_rate", sp["resigns"] / g, it)
-        if sp["no_resign_games"]:
-            tb.add_scalar("selfplay/resign_false_rate", sp["resign_wrong"] / sp["no_resign_games"], it)
+        resign_now = self.sp_cfg["resign_winrate"]
+        hits, misses = sp["resign_hits"], sp["resign_misses"]
+        for t, h, m in zip(RESIGN_THRESHOLDS, hits, misses):
+            if h:
+                tb.add_scalar(f"resign/false_rate_{t}", m / h, it)
+        resign_msg = self._adjust_resign(hits, misses)
+        tb.add_scalar("resign/threshold", self.sp_cfg["resign_winrate"], it)
         tb.add_scalar("selfplay/avg_plies", sp["plies"] / g, it)
         tb.add_scalar("buffer/size", len(self.buffer), it)
         msg = (f"[{it:4d}] 自己対局 {g}局 {sp['seconds']:.0f}s ({sp['evals'] / sp['seconds']:,.0f}評価/s, "
                f"平均{sp['plies'] / g:.0f}手, 先手勝率{(sp['black_wins'] + sp['draws'] / 2) / g * 100:.0f}%, "
-               f"誤投了 {sp['resign_wrong']}/{sp['no_resign_games']})")
+               f"投了{resign_now * 100:g}%の誤投了 {sp['resign_wrong']}/{sp['no_resign_games']}局{resign_msg})")
 
         # 2. 学習
         tr = self._train(sp["positions"], rng)

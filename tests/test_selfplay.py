@@ -64,6 +64,25 @@ def test_resign_and_false_rate():
     full = [r for r in res if r.resign_disabled]
     assert full and all(r.reason != "resign" for r in full)
     assert all(r.resign_wrong for r in full)  # 両者とも投了したかったので、どちらかは負けていない
+    assert all(max(r.min_winrate) < 1.0 for r in full)  # 両者の最小勝率が記録されている
+
+
+def test_adjust_resign():
+    # 誤投了率が 5% 以下で、設定の上限（2%）以下の最大の閾値を選ぶ
+    from types import SimpleNamespace
+    from shogi_ai.az.trainer import Trainer
+    from shogi_ai.az.worker import RESIGN_THRESHOLDS
+
+    t = Trainer.__new__(Trainer)
+    t.cfg = SimpleNamespace(selfplay=SimpleNamespace(resign_winrate=0.02, resign_auto=True))
+    t.sp_cfg = {"resign_winrate": 0.02}
+    assert RESIGN_THRESHOLDS == (0.002, 0.005, 0.01, 0.02, 0.03, 0.05)
+    msg = t._adjust_resign([40, 50, 60, 70, 80, 90], [1, 2, 3, 20, 30, 40])
+    assert t.sp_cfg["resign_winrate"] == 0.01 and "1%" in msg
+    t._adjust_resign([40, 50, 60, 70, 80, 90], [10, 20, 30, 40, 50, 60])
+    assert t.sp_cfg["resign_winrate"] == 0.0  # どの閾値でも誤投了が多いので投了しない
+    t._adjust_resign([5, 5, 5, 5, 5, 5], [0, 0, 0, 0, 0, 0])
+    assert t.sp_cfg["resign_winrate"] == 0.0  # 局数が足りないので据え置き
 
 
 def test_replay_buffer_ring_and_save(tmp_path):
@@ -110,3 +129,20 @@ def test_selfplay_task(tmp_path, monkeypatch):
     hcp, labels, probs, z, q, st = worker.selfplay_task((path, mcts, sp, 3, 0))
     assert st["games"] == 3 and len(hcp) == len(z) > 0 and st["evals"] > 0
     assert st["black_wins"] + st["white_wins"] + st["draws"] == 3
+    assert len(st["resign_hits"]) == len(st["resign_misses"]) == len(worker.RESIGN_THRESHOLDS)
+
+
+def test_throttle_sleeps_in_proportion():
+    # duty=0.5 なら推論と同じだけ休む。duty=1 なら何もしない
+    import time
+
+    class Slow:
+        def evaluate(self, planes):
+            time.sleep(0.05)
+            return planes
+
+    assert worker.throttle(Slow(), 1.0).evaluate(1) == 1
+    ev = worker.throttle(Slow(), 0.5)
+    t = time.perf_counter()
+    assert ev.evaluate(2) == 2
+    assert time.perf_counter() - t >= 0.095
