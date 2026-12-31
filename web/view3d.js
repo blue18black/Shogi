@@ -104,7 +104,7 @@ export function create(frame, cb) {
   for (const x of [-4.95, 4.95]) for (const z of [-5.4, 5.4]) points.push(V3(x, -1.25, z), V3(x, 0.05, z));
   for (const sx of [1, -1]) for (const dx of [-1, 1]) for (const dz of [-1, 1]) points.push(V3(sx * (STAND.x + (dx * STAND.w) / 2), 0.1, sx * (STAND.z + (dz * STAND.d) / 2)));
   const center = V3(0, 0, 0), cur = { ...VIEW }, goal = { ...VIEW };
-  let base = 0, dirty = 2, last = performance.now();
+  let base = 0, dirty = 2, last = performance.now(), overhead = false; // 真上から見るか
   const wake = () => { dirty = 2; };
   function aim() {
     const dir = V3(Math.sin(cur.yaw) * Math.cos(cur.el), Math.sin(cur.el), Math.cos(cur.yaw) * Math.cos(cur.el)), t = Math.tan((14 * PI) / 180);
@@ -303,7 +303,7 @@ export function create(frame, cb) {
       }
       if (!drag.on) return;
       if (held) { cast(e); const h = onFloor(); if (h) { held.x = clamp(h.x, -8, 8); held.z = clamp(h.z, -6, 6); } held.over = ground(); }
-      else if (!drag.grab) {
+      else if (!drag.grab && !overhead) { // 真上から見ているときは向きを変えない
         goal.yaw = base + clamp(drag.yaw - base - dx * 0.006, -LIMIT.yaw, LIMIT.yaw);
         if (e.pointerType !== 'touch') goal.el = clamp(drag.el + dy * 0.006, LIMIT.lo, LIMIT.hi);
         cb.turned(true);
@@ -340,11 +340,13 @@ export function create(frame, cb) {
     if (dirty > 0) { if (step(dt)) wake(); R.render(scene, camera); dirty--; }
   });
 
-  /** 最初の視点に戻す。 */
-  function reset() { goal.yaw = base; goal.el = VIEW.el; cb.turned(false); wake(); }
+  /** 最初の視点に戻す（真上から見る設定なら真上）。 */
+  function reset() { goal.yaw = base; goal.el = overhead ? LIMIT.hi : VIEW.el; cb.turned(false); wake(); }
 
   return {
     camera, goal, wake, reset,
+    /** 真上から見るかどうか */
+    setTop(on) { overhead = !!on; reset(); },
     /** 局面に合わせる。next: {board, hands, last:[元,先], targets:Set, selected, check, flipped, human} */
     sync(next) {
       const turned = !info || info.flipped !== next.flipped;

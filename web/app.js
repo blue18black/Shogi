@@ -20,7 +20,7 @@ let names = []; // 指した手の名前（「▲７六歩」）
 let outcome = null; // 終局 {winner: 0/1/null, reason, kif}
 let game = { moves: [], human: BLACK, level: 3, declared: null };
 let next = { human: BLACK, level: 3 }; // 次の対局の設定
-let show = { bar: true, line: false, solid: true };
+let show = { bar: true, line: false, solid: true, top: false };
 let view = null; // 3Dの盤（使えないときは null のまま、平面の盤で遊ぶ）
 let flipped = false;
 let selected = null; // {sq} か {hand: 持ち駒の番号}
@@ -189,7 +189,7 @@ function restore() {
     game = { moves: s.game.moves.map(String), declared: s.game.declared === 0 || s.game.declared === 1 ? s.game.declared : null, ...setting(s.game) };
     rebuild(); // 壊れた記録ならここで例外になる
     next = setting(s.next);
-    show = { bar: !!s.show.bar, line: !!s.show.line, solid: s.show.solid !== false };
+    show = { bar: !!s.show.bar, line: !!s.show.line, solid: s.show.solid !== false, top: !!s.show.top };
     flipped = !!s.flipped;
   } catch {
     game = { moves: [], human: BLACK, level: 3, declared: null }; // 読めない記録は使わない
@@ -441,6 +441,8 @@ function renderSettings() {
   $('show-bar').checked = show.bar;
   $('show-line').checked = show.line;
   $('show-solid').checked = show.solid;
+  $('show-top').checked = show.top;
+  $('top-toggle').hidden = !solid(); // 真上から見るのは3Dの盤のときだけ
   document.body.classList.toggle('g3d', solid());
 }
 $('levels').innerHTML = LEVELS.map((l, i) => `<button type="button" data-level="${i + 1}" aria-label="強さ${i + 1} ${l.name}">${i + 1}</button>`).join('');
@@ -461,6 +463,7 @@ $('copy').addEventListener('click', copyKif);
 for (const [id, key] of [['show-bar', 'bar'], ['show-line', 'line']])
   $(id).addEventListener('change', (e) => { show[key] = e.target.checked; save(); renderEvaluation(); proceed(); });
 $('show-solid').addEventListener('change', (e) => { show.solid = e.target.checked; save(); renderSettings(); render(); });
+$('show-top').addEventListener('change', (e) => { show.top = e.target.checked; save(); view?.setTop(show.top); });
 
 /* ---------- 3Dの盤 ---------- */
 // 3D の盤とのやり取りでは、持ち駒を 100 + 持ち駒の番号で表す
@@ -476,6 +479,7 @@ async function build3d() {
       turned: (moved) => { $('angle').disabled = !moved; },
       lost: () => { view = null; $('solid-toggle').hidden = true; renderSettings(); },
     });
+    view.setTop(show.top);
     $('solid-toggle').hidden = false;
     renderSettings();
     render();
