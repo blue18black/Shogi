@@ -31,7 +31,7 @@ sl:
 # ---- フェーズ4: 自己対局による強化学習（scripts/train.py）
 run_name: rl10x192        # checkpoints/<run_name>, runs/<run_name> に保存
 init_model: checkpoints/sl10x192/best.pt   # 教師あり学習のモデルから始める
-iterations: 100
+iterations: 40             # 1/1: 40 で区切って強さを測り、伸びていれば増やす（当初は 100）
 book: data/openings16.txt # 評価対局・自己対局の序盤（scripts/make_openings.py で作る）
 
 mcts:
@@ -54,6 +54,8 @@ selfplay:
   resign_false_target: 0.05  # 誤投了率の目標
   resign_disable_frac: 0.1  # 投了しない局の割合（投了の判断が正しいか確かめる）
   max_plies: 320
+  full_prob: 0.25         # 探索回数のランダム化（KataGo）: 深い探索（mcts.simulations 回）にする手の割合。学習データはこの手だけ
+  fast_simulations: 80    # それ以外の手の浅い探索の回数（ノイズなし・記録なし）。1/1 から
 
 train:
   batch_size: 1024

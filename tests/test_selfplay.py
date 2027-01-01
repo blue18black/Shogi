@@ -44,6 +44,42 @@ def test_selfplay_records_samples():
         assert b.turn == BLACK and b.sfen().startswith("lnsgkgsnl/1r5b1/pppppp1pp/6p2/9/2P6/PP1PPPPPP")
 
 
+class CountingEvaluator(ConstEvaluator):
+    """推論した局面数を数える。"""
+
+    def __init__(self):
+        super().__init__()
+        self.n = 0
+
+    def evaluate(self, planes):
+        self.n += len(planes)
+        return super().evaluate(planes)
+
+
+def _selfplay(full_prob, fast=4, games=6, seed=1):
+    ev = CountingEvaluator()
+    agent = MCTSAgent("m", simulations=32, add_noise=True, temperature_moves=10, record=True,
+                      full_prob=full_prob, fast_simulations=fast)
+    res = run_games(lambda i: (agent, agent, (), i), games, {"m": ev}, concurrent=games, seed=seed, max_plies=30)
+    return res, ev.n
+
+
+def test_playout_cap_randomization():
+    # 全部深い探索（既定）と比べ、浅い探索を混ぜると推論が減り、記録する局面も深い探索の手だけになる
+    full, n_full = _selfplay(1.0)
+    mixed, n_mixed = _selfplay(0.25)
+    plies_full = sum(r.plies for r in full)
+    plies_mixed = sum(r.plies for r in mixed)
+    rec_full = sum(len(r.samples) for r in full)
+    rec_mixed = sum(len(r.samples) for r in mixed)
+    assert n_mixed / plies_mixed < 0.6 * n_full / plies_full  # 1 手あたりの推論が減る
+    assert rec_mixed < 0.5 * plies_mixed and rec_full > 0.7 * plies_full
+    assert 0 < rec_mixed
+    # 深い探索を一度もしなければ、何も記録しない（浅い探索 1 回でも手は指せる）
+    none, _ = _selfplay(0.0, fast=1, games=2)
+    assert all(len(r.samples) == 0 and r.plies > 0 for r in none)
+
+
 def test_outcome_targets_values():
     agent = MCTSAgent("m", simulations=8, record=True)
     r = run_games(lambda i: (agent, RandomPlayer(i), (), i), 1, {"m": ConstEvaluator()}, seed=1, max_plies=60)[0]

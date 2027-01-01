@@ -102,7 +102,8 @@ def selfplay_task(args):
     rng = np.random.default_rng(seed)
     book = _book(sp.get("book"))
     agent = _agent("m", mcts_cfg, add_noise=True, temperature_moves=sp["temperature_moves"],
-                   temperature=sp.get("temperature", 1.0), resign_winrate=sp.get("resign_winrate", 0.0), record=True)
+                   temperature=sp.get("temperature", 1.0), resign_winrate=sp.get("resign_winrate", 0.0), record=True,
+                   full_prob=sp.get("full_prob", 1.0), fast_simulations=sp.get("fast_simulations", 0))
 
     def make(i):
         opening = ()

@@ -35,6 +35,11 @@ class MCTSAgent:
     temperature: float = 1.0
     resign_winrate: float = 0.0  # 根の勝率がこれ未満なら投了（0 = 投了しない）
     record: bool = False  # 学習データとして (局面, 方策, 根の勝率) を記録するか
+    # 探索回数のランダム化（KataGo の Playout Cap Randomization）: 各手を確率 full_prob で simulations 回の
+    # 「深い探索」、それ以外は fast_simulations 回の「浅い探索」で指す。学習データにするのは深い探索の手だけ。
+    # 浅い探索ではノイズを入れず、投了の判断もしない。同じ計算量でより多くの対局を指せ、勝敗の教師が増える。
+    full_prob: float = 1.0
+    fast_simulations: int = 0
 
 
 @dataclass
@@ -64,6 +69,7 @@ class _Game:
         self.trees: dict[int, MCTS] = {}  # id(agent) -> 木（自己対局なら両者で 1 本を共有）
         self.samples = []
         self.goal = None  # 今の手番の探索を打ち切る根の訪問回数
+        self.full = True  # 今の手番が深い探索か（探索回数のランダム化）
 
     def tree_for(self, agent: MCTSAgent) -> MCTS:
         t = self.trees.get(id(agent))
@@ -75,10 +81,19 @@ class _Game:
             self.trees[id(agent)] = t
         return t
 
+    def start_search(self, agent: MCTSAgent, tree: MCTS) -> None:
+        """手番の探索を始める前に、深い探索か浅い探索かを決め、深い探索なら根にノイズを入れる。"""
+        self.full = agent.full_prob >= 1.0 or self.rng.random() < agent.full_prob
+        self.goal = agent.simulations if self.full else max(1, agent.fast_simulations)  # 0 だと根が未展開のまま
+        tree.add_noise = agent.add_noise and self.full
+        if tree.add_noise and tree.root.prior is not None:  # 前の手の探索で展開済みの根（未展開なら展開時に入る）
+            tree._apply_noise(tree.root)
+
     def play(self, move: int) -> None:
         self.game.play(move)
         self.goal = None
         for t in self.trees.values():
+            t.add_noise = False  # ノイズは次の手の start_search で、深い探索のときだけ入れる
             t.advance(move)
 
     def record(self, tree: MCTS) -> None:
@@ -137,17 +152,18 @@ def run_games(make_game, n_games: int, evaluators: dict, concurrent: int = 64, s
                     continue
                 tree = g.tree_for(agent)
                 if g.goal is None:
-                    g.goal = agent.simulations
+                    g.start_search(agent, tree)
                 if tree.root.visits >= g.goal:
-                    if agent.record:
-                        g.record(tree)
-                    winrate = (tree.root_value() + 1) / 2
-                    g.min_winrate[b.turn] = min(g.min_winrate[b.turn], winrate)
-                    if agent.resign_winrate and winrate < agent.resign_winrate:
-                        if g.allow_resign:
-                            g.game.resign()
-                            continue
-                        g.would_resign.add(b.turn)
+                    if g.full:  # 学習データと投了の判断は、深い探索の手だけで行う
+                        if agent.record:
+                            g.record(tree)
+                        winrate = (tree.root_value() + 1) / 2
+                        g.min_winrate[b.turn] = min(g.min_winrate[b.turn], winrate)
+                        if agent.resign_winrate and winrate < agent.resign_winrate:
+                            if g.allow_resign:
+                                g.game.resign()
+                                continue
+                            g.would_resign.add(b.turn)
                     temp = agent.temperature if g.game.ply < agent.temperature_moves else 0.0
                     g.play(tree.choose_move(temp))
                     continue
