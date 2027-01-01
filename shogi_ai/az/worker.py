@@ -31,6 +31,9 @@ def init_worker(device: str, cpu_threads: int = 1, gpu_duty: float = 1.0) -> Non
     import torch
 
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C は親プロセスだけが処理する
+    from ..power import disable_power_throttling
+
+    disable_power_throttling()  # 裏で動かしても省電力のコアに回されないように
 
     torch.set_num_threads(cpu_threads)
     from .network import resolve_device

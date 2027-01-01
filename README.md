@@ -39,6 +39,7 @@ shogi_ai/
   mate.py          詰み探索（cshogi の df-pn）
   usi_engine.py    USI エンジン（将棋アプリや他のソフトとの対局用）
   usi_player.py    外部の USI エンジン（やねうら王など）を Player として使う
+  power.py         裏で動かす学習が Windows に省電力のコアへ回されないようにする
   az/
     encode.py        NN の入力（dlshogi と同じ 119 プレーン）・価値の教師
     network.py       ResNet（方策 2187 + 価値）と、バッチ推論 Evaluator（CUDA Graph）
@@ -52,7 +53,8 @@ shogi_ai/
     player.py        学習済みモデルの Player
 config.yaml        学習設定
 scripts/           arena.py, evaluate.py, download_floodgate.py, make_dataset.py, make_openings.py,
-                   train_sl.py, train.py, bench_engine.py, bench_selfplay.py, usi.py
+                   train_sl.py, train.py, bench_engine.py, bench_selfplay.py, usi.py,
+                   vs_yaneuraou.py, train_background.py
 usi_engine.bat     将棋アプリに登録する USI エンジン
 engines/           やねうら王など外部のエンジン（Git には入れない）
 tests/             pytest
@@ -196,11 +198,27 @@ python scripts/arena.py "usi:usi_engine.bat@byoyomi=1000" `
 - やねうら王本体（GPLv3）: 同じページの `YaneuraOuV990-win64-forTuyo11.7z` から、`SFNN_ka2_4096_8_64_progress8` の CPU に合う実行ファイル（AVX2 など）を `engines/yaneuraou/tuyou11mini/` に置く
 - エンジン設定は `FV_SCALE=24`（評価関数の作者の推奨値）。定跡ファイルは無いので `USI_OwnBook=false`
 
+読む局面数を変えたやねうら王と何局か指させて、どのくらいの設定と互角かを測る（結果は `results/vs_yaneuraou.jsonl`）。
+
+```powershell
+python scripts/vs_yaneuraou.py --nodes 1000 10000 100000 --games 20
+python scripts/vs_yaneuraou.py --model checkpoints/sl10x192/best.pt --nodes 10000
+```
+
+結果（2027/1/1。自分のエンジンは 1 手 1 秒 ≒ 2,800 局面、つようら王は 1 スレッドで 1 手の局面数を固定。20 局ずつ、序盤は floodgate の定跡から）:
+
+| モデル | つようら王 1,000 局面 | 1 万局面 | 10 万局面 |
+|---|---|---|---|
+| 強化学習 iter_00023 | 20 勝 0 敗 | 9 勝 11 敗 | 0 勝 20 敗 |
+| 教師あり学習のみ | | 1 勝 19 敗 | |
+
+今の強さは「1 手 1 万局面（約 0.01 秒）しか読まないつようら王」と互角。強化学習で、教師あり学習だけのときより大きく強くなっている。
+
 ## 進捗
 
 - [x] フェーズ1: 盤面エンジン（`python scripts/bench_engine.py` で速度計測）
 - [x] フェーズ2: ランダム AI・αβ AI・arena
 - [x] フェーズ3: floodgate の棋譜で教師あり学習
 - [ ] フェーズ4: 自己対局で強化学習
-- [ ] フェーズ5: やねうら王との対戦・USI エンジン化・詰み探索
+- [x] フェーズ5: やねうら王との対戦・USI エンジン化・詰み探索
 - [x] フェーズ6: ブラウザ対戦画面（強化学習で強くなったら、モデルを書き出し直して更新する）

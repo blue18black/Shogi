@@ -31,6 +31,9 @@ def main():
     light = ["selfplay.workers=2", "gpu_duty=0.6"] if args.light else []
     cfg = load_config(args.config, light + args.set)
     low_priority()  # PC の操作を優先（自己対局のワーカーにも引き継がれる）
+    from shogi_ai.power import disable_power_throttling
+
+    disable_power_throttling()  # ウィンドウなしで裏で動かしても、省電力のコアに回されないように
     os.chdir(ROOT)  # checkpoints/ や runs/ は常にプロジェクト直下に作る
     Trainer(cfg, args.resume).run()
 
